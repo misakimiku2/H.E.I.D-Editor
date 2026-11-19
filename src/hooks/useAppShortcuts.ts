@@ -21,6 +21,25 @@ export interface ShortcutHandlers {
   print?: () => void;
 }
 
+/** 无原生文本栈的 input 类型（不该吃掉文档撤销/重做） */
+const NON_TEXT_INPUT_TYPES = new Set([
+  'checkbox', 'radio', 'button', 'submit', 'reset', 'image', 'file', 'range', 'color', 'hidden',
+]);
+
+/**
+ * 焦点是否在原生文本控件上（文本 input / textarea）。
+ * 这些控件里的编辑是未提交的本地草稿（CSV 单元格、预览表格单元格、公式栏、查找框），
+ * 撤销/重做应交给控件原生栈：若抢走做文档级快照撤销，回退的是上一次提交——
+ * 会出现「B 格草稿不动、A 格整块被撤销」的错位（v1.6.3 用户实测回归）。
+ * CodeMirror 是 contenteditable 不在此列（自带 keymap 且已 preventDefault）；复选框也没有文本栈。
+ */
+function isTextEditingTarget(t: EventTarget | null): boolean {
+  if (!(t instanceof HTMLElement)) return false;
+  if (t instanceof HTMLTextAreaElement) return true;
+  if (t instanceof HTMLInputElement) return !NON_TEXT_INPUT_TYPES.has(t.type);
+  return false;
+}
+
 export function useAppShortcuts(handlers: ShortcutHandlers) {
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
@@ -38,9 +57,11 @@ export function useAppShortcuts(handlers: ShortcutHandlers) {
         e.preventDefault();
         handlers.newFile();
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !e.shiftKey) {
+        if (isTextEditingTarget(e.target)) return; // 草稿交给原生撤销，不拦截
         e.preventDefault();
         handlers.undo();
       } else if ((e.ctrlKey || e.metaKey) && (e.key.toLowerCase() === 'y' || (e.shiftKey && e.key.toLowerCase() === 'z'))) {
+        if (isTextEditingTarget(e.target)) return;
         e.preventDefault();
         handlers.redo();
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f' && !e.shiftKey) {
