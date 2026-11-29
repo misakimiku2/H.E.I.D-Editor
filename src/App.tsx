@@ -1561,6 +1561,8 @@ export default function App() {
         manualRowHeights={activeTab.csvRowHeights}
         rowH={activeTab.csvRowH}
         wrap={activeTab.csvWrap}
+        canvasRows={activeTab.csvCanvasRows}
+        canvasCols={activeTab.csvCanvasCols}
         readOnly={!!activeTab.readOnly}
         onChange={(v) => editor.updateTabContent(activeTab.id, v)}
         onHeaderToggle={(on) => editor.setCsvState({ csvHeaderOn: on })}
@@ -1568,6 +1570,8 @@ export default function App() {
         onRowHChange={(h) => editor.setCsvState({ csvRowH: h })}
         onRowHeightsChange={(hs) => editor.setCsvState({ csvRowHeights: hs })}
         onWrapChange={(on) => editor.setCsvState({ csvWrap: on })}
+        onCanvasRowsChange={(n) => editor.setCsvState({ csvCanvasRows: n })}
+        onCanvasColsChange={(n) => editor.setCsvState({ csvCanvasCols: n })}
         onShape={handleCsvShape}
       />
     );

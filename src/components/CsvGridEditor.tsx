@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { Filter, StretchHorizontal, WrapText, X } from 'lucide-react';
+import { Filter, Plus, StretchHorizontal, WrapText, X } from 'lucide-react';
 import { cn } from '../lib/utils';
 import { useT } from '../lib/i18nContext';
 import { clipboardReadPermissionState } from '../lib/fileOps';
@@ -38,6 +38,16 @@ const OVERSCAN = 10;
 /** 列宽单位（约 1 字符显示宽）对应像素；单位语义见 csv.ts estimateColumnWidths */
 const PX_PER_UNIT = 8;
 const CELL_PAD_X = 8;
+/** 空白列（未手动指定宽度）的缺省显示单位 */
+const DEFAULT_COL_UNITS = 6;
+/** 底部/右侧「追加行列」控制条尺寸与单次上限；空白行列只扩展编辑画布，不写入内容 */
+const ADD_ROW_BAR_H = 32;
+/** 右侧追加列条：桌面端收窄成竖向小条，移动端加宽到便于触控 */
+const ADD_COL_BAR_W = 48;
+const ADD_ROW_BAR_H_TOUCH = 52;
+const ADD_COL_BAR_W_TOUCH = 76;
+const MAX_ADD_ROWS = 1000;
+const MAX_ADD_COLS = 100;
 const MIN_COL_UNITS = 3;
 /** 手动列宽哨兵：恢复自适应 */
 const AUTO_W = -1;
@@ -63,12 +73,18 @@ export interface CsvGridEditorProps {
   rowH?: number;
   /** 单元格内容自动换行（tab.csvWrap）；换行时行内多行按 FIT_LINE_H 排布 */
   wrap?: boolean;
+  /** 编辑画布最少行数（tab.csvCanvasRows；只扩展视图，不写入内容） */
+  canvasRows?: number;
+  /** 编辑画布最少列数（tab.csvCanvasCols；只扩展视图，不写入内容） */
+  canvasCols?: number;
   onChange: (content: string) => void;
   onHeaderToggle: (on: boolean) => void;
   onWidthsChange: (w: number[]) => void;
   onRowHChange?: (h: number) => void;
   onRowHeightsChange?: (hs: number[]) => void;
   onWrapChange?: (on: boolean) => void;
+  onCanvasRowsChange?: (n: number) => void;
+  onCanvasColsChange?: (n: number) => void;
   /** 数据区行列数（供状态栏展示）；第三参为排序/筛选下的可见行数（缺省同 rows） */
   onShape?: (rows: number, cols: number, visibleRows?: number) => void;
 }
@@ -76,6 +92,9 @@ export interface CsvGridEditorProps {
 type CellPos = { r: number; c: number };
 
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
+/** 追加数量输入：空串/非法值按 1，越界钳制；小数向下取整 */
+const normalizeAddCount = (text: string, max: number) =>
+  clamp(Math.floor(Number(text)) || 1, 1, max);
 const sameRect = (a: GridRect, b: GridRect) =>
   a.r1 === b.r1 && a.c1 === b.c1 && a.r2 === b.r2 && a.c2 === b.c2;
 const inRect = (rg: GridRect, r: number, c: number) =>
@@ -98,8 +117,9 @@ const NUMERIC_CELL_RE = /^[+-]?\d+(?:\.\d+)?$/;
 
 export const CsvGridEditor = React.memo<CsvGridEditorProps>(function CsvGridEditor({
   content, delimiter, isDarkMode, headerOn, readOnly = false,
-  manualWidths, manualRowHeights, rowH = 28, wrap = false, onChange, onHeaderToggle,
-  onWidthsChange, onRowHChange, onRowHeightsChange, onWrapChange, onShape,
+  manualWidths, manualRowHeights, rowH = 28, wrap = false, canvasRows = 0, canvasCols = 0,
+  onChange, onHeaderToggle, onWidthsChange, onRowHChange, onRowHeightsChange, onWrapChange,
+  onCanvasRowsChange, onCanvasColsChange, onShape,
 }) {
   const t = useT();
   /* 触屏交互层：长按弹右键同款菜单、再点已选格进编辑、选区延展把手；
@@ -137,8 +157,20 @@ export const CsvGridEditor = React.memo<CsvGridEditorProps>(function CsvGridEdit
   const origRow = useCallback((r: number): number =>
     viewTransformed ? (viewOrder[r] ?? r) : r, [viewTransformed, viewOrder]);
 
-  const totalRows = viewTransformed ? viewOrder.length : Math.max(dataRows + 1, GHOST_ROWS);
-  const totalCols = Math.max(dataCols + 1, GHOST_COLS);
+  /* ---- 追加编辑画布：只扩展可视网格，不改内容。
+     尾部空白行列被 serializeCsv 裁剪，填入数据后才随 setCells 落盘；
+     最少尺寸存标签页状态，切文本视图/切换标签页后仍保留 ---- */
+  const [viewMinRows, setViewMinRows] = useState(canvasRows);
+  const [viewMinCols, setViewMinCols] = useState(canvasCols);
+  const [addRowsText, setAddRowsText] = useState('10');
+  const [addColsText, setAddColsText] = useState('1');
+  /* 追加后滚动跟随：控制条保持在原可视位置，同时让新增空白区进入视口 */
+  const followScrollRef = useRef<{ rows: number; cols: number } | null>(null);
+
+  const baseRows = Math.max(dataRows + 1, GHOST_ROWS);
+  const baseCols = Math.max(dataCols + 1, GHOST_COLS);
+  const totalRows = viewTransformed ? viewOrder.length : Math.max(baseRows, canvasRows, viewMinRows);
+  const totalCols = Math.max(baseCols, canvasCols, viewMinCols);
 
   useEffect(() => {
     onShape?.(dataRows, dataCols, viewTransformed ? viewOrder.length - (headerOn ? 1 : 0) : dataRows);
@@ -148,7 +180,7 @@ export const CsvGridEditor = React.memo<CsvGridEditorProps>(function CsvGridEdit
   const colUnits = useMemo(
     () => Array.from({ length: totalCols }, (_, c) => {
       const manual = manualWidths?.[c];
-      return manual && manual > 0 ? manual : autoUnits[c] ?? 6;
+      return manual && manual > 0 ? manual : autoUnits[c] ?? DEFAULT_COL_UNITS;
     }),
     [autoUnits, manualWidths, totalCols],
   );
@@ -238,6 +270,38 @@ export const CsvGridEditor = React.memo<CsvGridEditorProps>(function CsvGridEdit
     if ((grid[or]?.[c] ?? '') === value) return;
     commitGrid(setCells(grid, { r1: or, c1: c, r2: or, c2: c }, [[value]]));
   }, [grid, commitGrid, origRow]);
+
+  /* ---- 底边/右边控制条：追加空白行、列（纯视图扩展；填入内容后由 setCells 正常落盘） ---- */
+  const addCanvasRows = useCallback(() => {
+    if (readOnly || viewTransformed) return;
+    const n = normalizeAddCount(addRowsText, MAX_ADD_ROWS);
+    setAddRowsText(String(n));
+    followScrollRef.current = { rows: n, cols: 0 };
+    const next = Math.max(viewMinRows, canvasRows, baseRows) + n;
+    setViewMinRows(next);
+    onCanvasRowsChange?.(next);
+  }, [readOnly, viewTransformed, addRowsText, viewMinRows, canvasRows, baseRows, onCanvasRowsChange]);
+
+  const addCanvasCols = useCallback(() => {
+    if (readOnly || viewTransformed) return;
+    const n = normalizeAddCount(addColsText, MAX_ADD_COLS);
+    setAddColsText(String(n));
+    followScrollRef.current = { rows: 0, cols: n };
+    const next = Math.max(viewMinCols, canvasCols, baseCols) + n;
+    setViewMinCols(next);
+    onCanvasColsChange?.(next);
+  }, [readOnly, viewTransformed, addColsText, viewMinCols, canvasCols, baseCols, onCanvasColsChange]);
+
+  /* 追加后用滚动跟随抵消新增尺寸：原本贴底/贴右的控制条不会跳走，可连续点击 */
+  useLayoutEffect(() => {
+    const delta = followScrollRef.current;
+    if (!delta) return;
+    followScrollRef.current = null;
+    const vp = viewportRef.current;
+    if (!vp) return;
+    if (delta.rows > 0) vp.scrollTop += delta.rows * rowH;
+    if (delta.cols > 0) vp.scrollLeft += delta.cols * (DEFAULT_COL_UNITS * PX_PER_UNIT + CELL_PAD_X * 2);
+  }, [viewMinRows, viewMinCols, rowH]);
 
   const ensureVisible = useCallback((p: CellPos) => {
     const vp = viewportRef.current;
@@ -1074,6 +1138,15 @@ export const CsvGridEditor = React.memo<CsvGridEditorProps>(function CsvGridEdit
      行 r 的内容位 = HEADER_H + rowTops[r] */
   const bodyTop = HEADER_H;
   const contentH = HEADER_H + rowTops[totalRows];
+  /* 排序/筛选中结构操作禁用，底边/右边控制条一并隐藏 */
+  const showCanvasControls = !viewTransformed;
+  const addRowBarH = TOUCH ? ADD_ROW_BAR_H_TOUCH : ADD_ROW_BAR_H;
+  const addColBarW = TOUCH ? ADD_COL_BAR_W_TOUCH : ADD_COL_BAR_W;
+  const wrapperW = Math.max(
+    gridWidth + ROW_NUM_W + (showCanvasControls ? addColBarW : 0),
+    showCanvasControls ? 300 : 200,
+  );
+  const wrapperH = contentH + (showCanvasControls ? addRowBarH : 0);
   const first = useMemo(() => {
     let lo = 0, hi = totalRows - 1, ans = 0; // 最大的 r 使 rowTops[r] <= scrollTop
     while (lo <= hi) {
@@ -1364,13 +1437,13 @@ export const CsvGridEditor = React.memo<CsvGridEditorProps>(function CsvGridEdit
           role="grid"
           aria-label={t('csv.viewAria')}
           className={cn('relative outline-none', dark ? 'bg-zinc-900 text-zinc-200' : 'bg-white text-zinc-800')}
-          style={{ width: Math.max(gridWidth + ROW_NUM_W, 200), height: contentH }}
+          style={{ width: wrapperW, height: wrapperH }}
           onKeyDown={onKeyDown}
           onPaste={onWrapperPaste}
           onContextMenu={(e) => e.preventDefault()}
         >
-          {/* 列标行（sticky 顶） */}
-          <div className="sticky top-0 z-30 flex" style={{ height: HEADER_H }}>
+          {/* 列标行（sticky 顶）；宽度只覆盖表格区，不压住右侧追加列条 */}
+          <div className="sticky top-0 z-30 flex" style={{ width: ROW_NUM_W + gridWidth, height: HEADER_H }}>
             <div
               className={cn(rowNumBase, rowNumBg, 'z-40')}
               style={{ width: ROW_NUM_W, height: HEADER_H }}
@@ -1420,7 +1493,7 @@ export const CsvGridEditor = React.memo<CsvGridEditorProps>(function CsvGridEdit
           {headerOn && (
             <div
               className={cn('sticky z-20 flex', dark ? 'bg-zinc-800' : 'bg-zinc-100')}
-              style={{ top: HEADER_H, height: rowHeightOf(0) }}
+              style={{ top: HEADER_H, width: ROW_NUM_W + gridWidth, height: rowHeightOf(0) }}
             >
               <div
                 {...bindMenu({
@@ -1476,6 +1549,129 @@ export const CsvGridEditor = React.memo<CsvGridEditorProps>(function CsvGridEdit
               {Array.from({ length: totalCols }, (_, c) => renderCell(r, c))}
             </div>
           ))}
+
+          {/* 右侧追加列：贴在最后一列外边，数量可自定义 */}
+          {showCanvasControls && (
+            <div
+              data-testid="csv-add-cols-bar"
+              className={cn('absolute border-l p-1',
+                dark ? 'border-zinc-700/70' : 'border-zinc-200')}
+              style={{ left: ROW_NUM_W + gridWidth, top: 0, width: addColBarW, height: contentH }}
+            >
+              <div
+                className={cn('sticky top-2 flex flex-col items-stretch gap-1 rounded-md border',
+                  TOUCH ? 'p-1.5' : 'p-1',
+                  dark ? 'border-zinc-700 bg-zinc-800' : 'border-zinc-200 bg-zinc-50')}
+              >
+                <span
+                  className={cn('self-center tracking-[0.2em]',
+                    TOUCH ? 'text-xs leading-4' : 'text-[11px] leading-[14px]',
+                    dark ? 'text-zinc-400' : 'text-zinc-500')}
+                  style={{ writingMode: 'vertical-rl' }}
+                >
+                  {t('csv.addColsPrefix')}
+                </span>
+                <input
+                  data-testid="csv-add-cols-input"
+                  type="number"
+                  min={1}
+                  max={MAX_ADD_COLS}
+                  step={1}
+                  inputMode="numeric"
+                  aria-label={t('csv.addColsAria')}
+                  value={addColsText}
+                  disabled={readOnly}
+                  onChange={(e) => setAddColsText(e.target.value)}
+                  onKeyDown={(e) => {
+                    e.stopPropagation();
+                    if (e.key === 'Enter') { e.preventDefault(); addCanvasCols(); }
+                  }}
+                  className={cn('w-full min-w-0 rounded border px-0.5 text-center tabular-nums outline-none',
+                    '[appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none',
+                    TOUCH ? 'h-9 text-sm' : 'h-6 text-[11px]',
+                    dark ? 'border-zinc-600 bg-zinc-900 text-zinc-200 focus:border-blue-400' : 'border-zinc-300 bg-white text-zinc-800 focus:border-blue-500',
+                    readOnly && 'opacity-50')}
+                />
+                <span
+                  className={cn('self-center tracking-[0.2em]',
+                    TOUCH ? 'text-xs leading-4' : 'text-[11px] leading-[14px]',
+                    dark ? 'text-zinc-400' : 'text-zinc-500')}
+                  style={{ writingMode: 'vertical-rl' }}
+                >
+                  {t('csv.addColsSuffix')}
+                </span>
+                <button
+                  data-testid="csv-add-cols-button"
+                  type="button"
+                  disabled={readOnly}
+                  aria-label={t('csv.addConfirm')}
+                  onClick={addCanvasCols}
+                  className={cn('flex w-full items-center justify-center rounded transition-colors',
+                    TOUCH ? 'h-9' : 'h-6',
+                    readOnly
+                      ? 'opacity-40 cursor-not-allowed'
+                      : (dark ? 'bg-blue-500/20 text-blue-200 hover:bg-blue-500/30' : 'bg-blue-50 text-blue-700 hover:bg-blue-100'))}
+                >
+                  <Plus size={TOUCH ? 14 : 12} />
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* 底部追加行：贴在最后一行外边；与右侧控制条组成 L 形，始终在表格外侧 */}
+          {showCanvasControls && (
+            <div
+              data-testid="csv-add-rows-bar"
+              className={cn('absolute flex items-center gap-1 border-t px-2',
+                dark ? 'border-zinc-700/70 bg-zinc-800/30' : 'border-zinc-200 bg-zinc-50/60')}
+              style={{ left: 0, top: contentH, width: wrapperW, height: addRowBarH }}
+            >
+              <span className={cn('shrink-0 whitespace-nowrap',
+                TOUCH ? 'text-sm' : 'text-[11px]',
+                dark ? 'text-zinc-500' : 'text-zinc-400')}>
+                {t('csv.addRowsPrefix')}
+              </span>
+              <input
+                data-testid="csv-add-rows-input"
+                type="number"
+                min={1}
+                max={MAX_ADD_ROWS}
+                step={1}
+                inputMode="numeric"
+                aria-label={t('csv.addRowsAria')}
+                value={addRowsText}
+                disabled={readOnly}
+                onChange={(e) => setAddRowsText(e.target.value)}
+                onKeyDown={(e) => {
+                  e.stopPropagation();
+                  if (e.key === 'Enter') { e.preventDefault(); addCanvasRows(); }
+                }}
+                className={cn('shrink-0 rounded border px-1 text-center tabular-nums outline-none',
+                  TOUCH ? 'h-9 w-20 text-sm' : 'h-6 w-12 text-[11px]',
+                  dark ? 'border-zinc-600 bg-zinc-900 text-zinc-200 focus:border-blue-400' : 'border-zinc-300 bg-white text-zinc-800 focus:border-blue-500',
+                  readOnly && 'opacity-50')}
+              />
+              <span className={cn('shrink-0 whitespace-nowrap',
+                TOUCH ? 'text-sm' : 'text-[11px]',
+                dark ? 'text-zinc-500' : 'text-zinc-400')}>
+                {t('csv.addRowsSuffix')}
+              </span>
+              <button
+                data-testid="csv-add-rows-button"
+                type="button"
+                disabled={readOnly}
+                aria-label={t('csv.addConfirm')}
+                onClick={addCanvasRows}
+                className={cn('flex shrink-0 items-center justify-center rounded transition-colors',
+                  TOUCH ? 'h-9 w-9' : 'h-6 w-6',
+                  readOnly
+                    ? 'opacity-40 cursor-not-allowed'
+                    : (dark ? 'bg-blue-500/20 text-blue-200 hover:bg-blue-500/30' : 'bg-blue-50 text-blue-700 hover:bg-blue-100'))}
+              >
+                <Plus size={TOUCH ? 14 : 12} />
+              </button>
+            </div>
+          )}
 
           {/* 单元格内编辑输入框：textarea 支持 Alt+Enter 换行，行数多时向下增高 */}
           {editing && (

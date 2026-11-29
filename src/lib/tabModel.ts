@@ -30,6 +30,10 @@ export interface CsvTabState {
   csvRowH?: number;
   /** 单元格内容自动换行；缺省 false */
   csvWrap?: boolean;
+  /** 编辑画布最少行数（网格视图追加空白行；只影响视图，不写入内容） */
+  csvCanvasRows?: number;
+  /** 编辑画布最少列数（网格视图追加空白列；只影响视图，不写入内容） */
+  csvCanvasCols?: number;
 }
 
 export interface FileTab extends CsvTabState {

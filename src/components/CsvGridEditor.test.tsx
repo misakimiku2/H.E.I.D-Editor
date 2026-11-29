@@ -860,3 +860,123 @@ describe('CsvGridEditor Ctrl 多选与工具', () => {
     expect(rowHs).toEqual([0]);
   });
 });
+
+/* ---------- 底边/右边自定义追加行列 ---------- */
+
+describe('CsvGridEditor 自定义追加行列', () => {
+  let host: HTMLElement;
+  let root: Root;
+  let latest: string;
+
+  const renderGrid = (content: string) => {
+    act(() => {
+      root.render(
+        <CsvGridEditor
+          content={content}
+          delimiter=","
+          isDarkMode={false}
+          headerOn={false}
+          onChange={(v) => { latest = v; renderGrid(v); }}
+          onHeaderToggle={() => {}}
+          onWidthsChange={() => {}}
+        />,
+      );
+    });
+  };
+
+  const gridEl = () => host.querySelector('[role="grid"]') as HTMLElement;
+  const addRowsInput = () => host.querySelector('[data-testid="csv-add-rows-input"]') as HTMLInputElement;
+  const addColsInput = () => host.querySelector('[data-testid="csv-add-cols-input"]') as HTMLInputElement;
+
+  beforeEach(() => {
+    document.body.innerHTML = '';
+    host = document.createElement('div');
+    document.body.appendChild(host);
+    root = createRoot(host);
+    latest = '';
+    renderGrid('a,b\n1,2');
+  });
+
+  it('底部控制条：按输入数量增加空白行，内容不变', async () => {
+    const before = parseFloat(gridEl().style.height);
+    act(() => { setInputValue(addRowsInput(), '5'); });
+    act(() => { (host.querySelector('[data-testid="csv-add-rows-button"]') as HTMLButtonElement).click(); });
+    await frame();
+    expect(parseFloat(gridEl().style.height)).toBe(before + 5 * 28);
+    expect(addRowsInput().value).toBe('5');
+    expect(latest).toBe(''); // 空白行只扩展画布，不写入内容
+  });
+
+  it('右侧控制条：按输入数量增加空白列', async () => {
+    const beforeCols = host.querySelectorAll('.csv-colhead').length;
+    const beforeWidth = parseFloat(gridEl().style.width);
+    act(() => { setInputValue(addColsInput(), '3'); });
+    act(() => { (host.querySelector('[data-testid="csv-add-cols-button"]') as HTMLButtonElement).click(); });
+    await frame();
+    expect(host.querySelectorAll('.csv-colhead').length).toBe(beforeCols + 3);
+    expect(parseFloat(gridEl().style.width)).toBe(beforeWidth + 3 * 64);
+    expect(latest).toBe('');
+  });
+
+  it('数量为空/非法时按 1 处理，越界钳制到上限', async () => {
+    const before = parseFloat(gridEl().style.height);
+    act(() => { setInputValue(addRowsInput(), ''); });
+    act(() => { (host.querySelector('[data-testid="csv-add-rows-button"]') as HTMLButtonElement).click(); });
+    await frame();
+    expect(parseFloat(gridEl().style.height)).toBe(before + 28);
+    expect(addRowsInput().value).toBe('1');
+
+    const beforeCols = host.querySelectorAll('.csv-colhead').length;
+    act(() => { setInputValue(addColsInput(), '9999'); });
+    act(() => { (host.querySelector('[data-testid="csv-add-cols-button"]') as HTMLButtonElement).click(); });
+    await frame();
+    expect(host.querySelectorAll('.csv-colhead').length).toBe(beforeCols + 100);
+    expect(addColsInput().value).toBe('100');
+  });
+
+  it('初始画布尺寸由标签页状态恢复（切文本视图再回来不丢）', async () => {
+    act(() => {
+      root.render(
+        <CsvGridEditor
+          content="a,b\n1,2"
+          delimiter=","
+          isDarkMode={false}
+          headerOn={false}
+          canvasRows={40}
+          canvasCols={9}
+          onChange={() => {}}
+          onHeaderToggle={() => {}}
+          onWidthsChange={() => {}}
+        />,
+      );
+    });
+    await frame();
+    expect(host.querySelectorAll('.csv-colhead').length).toBe(9);
+    expect(parseFloat(gridEl().style.height)).toBe(28 + 40 * 28 + 32);
+  });
+
+  it('新增的空白列可直接编辑，所在列随内容写入文件', async () => {
+    act(() => { (host.querySelector('[data-testid="csv-add-cols-button"]') as HTMLButtonElement).click(); });
+    await frame();
+    /* 基线 8 列（GHOST_COLS），新增列下标 8；写入后整列不再是尾部空列，序列化保留 */
+    act(() => {
+      (host.querySelector('[data-testid="csv-cell-0-8"]') as HTMLElement)
+        .dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+    });
+    const edit = host.querySelector('[data-testid="csv-edit-input"]') as HTMLTextAreaElement;
+    act(() => { setInputValue(edit, 'x'); });
+    act(() => {
+      edit.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    });
+    await frame();
+    expect(latest).toBe('a,b,,,,,,,x\n1,2,,,,,,,\n');
+  });
+
+  it('排序/筛选生效时隐藏追加控制条（结构操作禁用）', async () => {
+    const input = host.querySelector('[data-testid="csv-filter-input"]') as HTMLInputElement;
+    act(() => { setInputValue(input, 'a'); });
+    await frame();
+    expect(host.querySelector('[data-testid="csv-add-rows-bar"]')).toBeNull();
+    expect(host.querySelector('[data-testid="csv-add-cols-bar"]')).toBeNull();
+  });
+});

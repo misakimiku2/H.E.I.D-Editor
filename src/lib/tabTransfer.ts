@@ -95,6 +95,8 @@ export function deserializeTab(raw: TransferableTab, forceNewId = false): FileTa
     csvView: (r.csvView === 'grid' || r.csvView === 'text') ? r.csvView : undefined,
     csvHeaderOn: typeof r.csvHeaderOn === 'boolean' ? r.csvHeaderOn : undefined,
     csvColWidths: Array.isArray(r.csvColWidths) ? r.csvColWidths.filter((n): n is number => typeof n === 'number') : undefined,
+    csvCanvasRows: typeof r.csvCanvasRows === 'number' && r.csvCanvasRows > 0 ? Math.floor(r.csvCanvasRows) : undefined,
+    csvCanvasCols: typeof r.csvCanvasCols === 'number' && r.csvCanvasCols > 0 ? Math.floor(r.csvCanvasCols) : undefined,
     jsonView: (r.jsonView === 'tree' || r.jsonView === 'split' || r.jsonView === 'text') ? r.jsonView : undefined,
     svgEdit: r.svgEdit === true ? true : undefined,
   };
